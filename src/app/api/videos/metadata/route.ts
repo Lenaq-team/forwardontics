@@ -1,9 +1,12 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { verifyIdToken } from "@/lib/auth/verifyToken";
 import { ensureVideoUploadsTable } from "@/lib/db/videos";
 import { ensurePatientsTable } from "@/lib/db/patients";
+import { ensureReviewersTable } from "@/lib/db/reviewers";
 import { getPgPool } from "@/lib/db/pool";
+import { exercises } from "@/lib/data/exercises";
+import { sendVideoUploadNotification } from "@/lib/email/reviewerNotifications";
 
 type OldVideoRow = { id: string; bucket: string; key: string };
 
@@ -53,8 +56,13 @@ export async function POST(req: NextRequest) {
 
     // Get patient timezone for "same day" matching; check membership for upload permission
     let timezone = "UTC";
-    const patientRow = await pool.query<{ timezone: string; membership_expires_at: string | null }>(
-      `SELECT timezone, membership_expires_at FROM patients WHERE cognito_sub = $1`,
+    const patientRow = await pool.query<{
+      timezone: string;
+      membership_expires_at: string | null;
+      full_name: string | null;
+      assigned_doctor: string | null;
+    }>(
+      `SELECT timezone, membership_expires_at, full_name, assigned_doctor FROM patients WHERE cognito_sub = $1`,
       [user.sub]
     );
     const p = patientRow.rows[0];
@@ -156,6 +164,36 @@ export async function POST(req: NextRequest) {
         typeof sizeBytes === "number" ? Math.trunc(sizeBytes) : null,
       ]
     );
+
+    // Notify the assigned reviewer by email after the response is sent, so a slow/failed
+    // email never delays or breaks the upload itself.
+    const assignedDoctorId = p?.assigned_doctor ?? null;
+    if (assignedDoctorId) {
+      after(async () => {
+        try {
+          await ensureReviewersTable();
+          const reviewerRow = await pool.query<{ email: string | null; fullname: string | null }>(
+            `SELECT email, fullname FROM reviewers WHERE id::text = $1`,
+            [assignedDoctorId]
+          );
+          const reviewer = reviewerRow.rows[0];
+          if (reviewer?.email) {
+            const exerciseName = exercises.find((e) => e.id === exerciseIdNum)?.name ?? null;
+            await sendVideoUploadNotification({
+              reviewerEmail: reviewer.email,
+              reviewerName: reviewer.fullname,
+              patientName: p?.full_name ?? null,
+              exerciseName,
+            });
+          }
+        } catch (err) {
+          console.error("upload-metadata:reviewer_notification_failed", {
+            id,
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      });
+    }
 
     return NextResponse.json({ ok: true });
   } catch (error) {
