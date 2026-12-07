@@ -1,4 +1,4 @@
-import { sendEmail } from "@/lib/email/ses";
+import { sendEmail } from "@/lib/email/sendgrid";
 import { getBaseUrl } from "@/lib/utils/environment";
 
 export async function sendVideoUploadNotification({

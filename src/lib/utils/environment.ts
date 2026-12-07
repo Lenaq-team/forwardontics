@@ -7,6 +7,10 @@ export const isDevelopment = process.env.NODE_ENV === 'development';
 // Get the base URL for the current environment
 export const getBaseUrl = () => {
     if (isVercel) {
+        if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+            return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+        }
+
         return process.env.VERCEL_URL
             ? `https://${process.env.VERCEL_URL}`
             : '';
